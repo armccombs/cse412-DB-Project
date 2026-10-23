@@ -1,0 +1,293 @@
+-- CSE 412 Phase 2, Part 1: ER-to-Relational Schema (SQL DDL)
+-- Updated for actual chip manufacturing simulation data structure
+-- Based on real CSV format from Two-Stage Dataset
+
+-- ============================================================================
+-- 1. SIMULATION_RUN Table
+-- ============================================================================
+-- Stores metadata for each simulation run (e.g., 3-3-0-256, 0-18-0-664)
+CREATE TABLE simulation_run (
+    run_id SERIAL PRIMARY KEY,
+    run_name VARCHAR(50) NOT NULL UNIQUE,  -- e.g., "3-3-0-256", "0-18-0-664"
+    run_timestamp TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    scenario_params JSONB,  -- Store run parameters as JSON
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX idx_simulation_run_name ON simulation_run(run_name);
+CREATE INDEX idx_simulation_run_timestamp ON simulation_run(run_timestamp DESC);
+
+-- ============================================================================
+-- 2. MACHINE Table
+-- ============================================================================
+-- Stores machine metadata
+CREATE TABLE machine (
+    machine_id VARCHAR(10) PRIMARY KEY,
+    machine_name VARCHAR(50),
+    machine_type VARCHAR(50),
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX idx_machine_type ON machine(machine_type);
+
+-- ============================================================================
+-- 3. TRANSDUCER Table
+-- ============================================================================
+-- Stores transducer metadata (tri1, tri2, trl1, trl2, tr, trd1, trd2, etc.)
+CREATE TABLE transducer (
+    transducer_id SERIAL PRIMARY KEY,
+    transducer_name VARCHAR(50) NOT NULL UNIQUE,  -- e.g., "tri1", "tri2", "trl1"
+    transducer_type VARCHAR(50),  -- Type of measurement
+    description TEXT,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX idx_transducer_name ON transducer(transducer_name);
+
+-- ============================================================================
+-- 4. MACHINE_OBSERVATION Table (Time-Series Data)
+-- ============================================================================
+-- Stores time-series observations for each machine per simulation run
+-- Columns based on actual CSV data structure (a1.csv, b1.csv, etc.)
+CREATE TABLE machine_observation (
+    observation_id SERIAL PRIMARY KEY,
+    run_id INT NOT NULL,
+    machine_id VARCHAR(10) NOT NULL,
+    simulation_time FLOAT NOT NULL,  -- Simulation timestamp from CSV
+    
+    -- Connection/routing columns
+    d_in VARCHAR(255),
+    l_6_out VARCHAR(255),
+    i_2_out VARCHAR(255),
+    
+    -- Machine state columns
+    machine_ready VARCHAR(50),  -- e.g., "idle", "loading", "busy_1"
+    phase VARCHAR(100),
+    sigma FLOAT,
+    
+    -- Timing columns
+    load_time FLOAT,
+    unload_time FLOAT,
+    transport_time FLOAT,
+    processing_time_1 FLOAT,
+    processing_time_5 FLOAT,
+    step_5 FLOAT,
+    step_1 FLOAT,
+    
+    -- Additional timing
+    tl FLOAT,  -- timing low
+    tn FLOAT,  -- timing normal
+    
+    FOREIGN KEY (run_id) REFERENCES simulation_run(run_id) ON DELETE CASCADE,
+    FOREIGN KEY (machine_id) REFERENCES machine(machine_id) ON DELETE CASCADE
+);
+
+-- Critical indexes for time-series queries
+CREATE INDEX idx_machine_observation_run ON machine_observation(run_id);
+CREATE INDEX idx_machine_observation_machine ON machine_observation(machine_id);
+CREATE INDEX idx_machine_observation_time ON machine_observation(simulation_time);
+CREATE INDEX idx_machine_observation_run_machine ON machine_observation(run_id, machine_id);
+CREATE INDEX idx_machine_observation_run_time ON machine_observation(run_id, simulation_time);
+CREATE INDEX idx_machine_observation_state ON machine_observation(machine_ready);
+
+-- ============================================================================
+-- 5. TRANSDUCER_READING Table (Time-Series Measurement Data)
+-- ============================================================================
+-- Stores time-series readings from transducers
+-- Columns based on transducer CSV data structure (tri1.csv, tri2.csv, etc.)
+CREATE TABLE transducer_reading (
+    reading_id SERIAL PRIMARY KEY,
+    run_id INT NOT NULL,
+    transducer_id INT NOT NULL,
+    simulation_time FLOAT NOT NULL,
+    
+    -- Solved/Completed items
+    solved_d FLOAT,
+    solved_c FLOAT,
+    solved_coo FLOAT,
+    
+    -- Arrival metrics
+    ariv_c FLOAT,
+    ariv_coo_2 FLOAT,
+    ariv_d FLOAT,
+    ariv_coo_4 FLOAT,
+    
+    -- Throughput metrics
+    thruput_coo_2 FLOAT,
+    thruput_c FLOAT,
+    thruput_d FLOAT,
+    thruput_coo_4 FLOAT,
+    
+    -- Turn-around time metrics
+    turn_around_coo_2 FLOAT,
+    turn_around_c FLOAT,
+    turn_around_d FLOAT,
+    turn_around_coo_4 FLOAT,
+    
+    -- State and parameters
+    phase VARCHAR(100),
+    sigma FLOAT,
+    
+    -- Computed metrics
+    compute_ta_c FLOAT,
+    compute_ta_d FLOAT,
+    compute_ta_coo_4 FLOAT,
+    compute_ta_coo_2 FLOAT,
+    compute_thru_c FLOAT,
+    compute_thru_d FLOAT,
+    compute_thru_coo_2 FLOAT,
+    compute_thru_coo_4 FLOAT,
+    
+    -- Timing
+    tl FLOAT,
+    tn FLOAT,
+    
+    FOREIGN KEY (run_id) REFERENCES simulation_run(run_id) ON DELETE CASCADE,
+    FOREIGN KEY (transducer_id) REFERENCES transducer(transducer_id) ON DELETE CASCADE
+);
+
+-- Indexes for transducer queries
+CREATE INDEX idx_transducer_reading_run ON transducer_reading(run_id);
+CREATE INDEX idx_transducer_reading_transducer ON transducer_reading(transducer_id);
+CREATE INDEX idx_transducer_reading_time ON transducer_reading(simulation_time);
+CREATE INDEX idx_transducer_reading_run_transducer ON transducer_reading(run_id, transducer_id);
+
+-- ============================================================================
+-- VIEWS FOR COMMON QUERIES
+-- ============================================================================
+
+-- View: Machine statistics aggregated per run
+CREATE VIEW machine_statistics AS
+SELECT 
+    sr.run_name,
+    m.machine_id,
+    COUNT(mo.observation_id) as observation_count,
+    MIN(mo.simulation_time) as simulation_start,
+    MAX(mo.simulation_time) as simulation_end,
+    AVG(mo.load_time) as avg_load_time,
+    AVG(mo.unload_time) as avg_unload_time,
+    AVG(mo.processing_time_1) as avg_processing_time,
+    AVG(mo.sigma) as avg_sigma
+FROM simulation_run sr
+JOIN machine_observation mo ON sr.run_id = mo.run_id
+JOIN machine m ON mo.machine_id = m.machine_id
+GROUP BY sr.run_name, m.machine_id;
+
+-- View: Transducer performance metrics
+CREATE VIEW transducer_metrics AS
+SELECT 
+    sr.run_name,
+    t.transducer_name,
+    COUNT(tr.reading_id) as reading_count,
+    AVG(tr.thruput_c) as avg_throughput_c,
+    AVG(tr.thruput_d) as avg_throughput_d,
+    AVG(tr.turn_around_c) as avg_turnaround_c,
+    AVG(tr.turn_around_d) as avg_turnaround_d,
+    MAX(tr.solved_c) as max_solved_c,
+    MAX(tr.solved_d) as max_solved_d
+FROM simulation_run sr
+JOIN transducer_reading tr ON sr.run_id = tr.run_id
+JOIN transducer t ON tr.transducer_id = t.transducer_id
+GROUP BY sr.run_name, t.transducer_name;
+
+-- View: Machine idle time analysis
+CREATE VIEW machine_idle_analysis AS
+SELECT 
+    sr.run_name,
+    m.machine_id,
+    COUNT(CASE WHEN mo.machine_ready = 'idle' THEN 1 END) as idle_observations,
+    COUNT(CASE WHEN mo.machine_ready != 'idle' THEN 1 END) as busy_observations,
+    ROUND(
+        COUNT(CASE WHEN mo.machine_ready = 'idle' THEN 1 END)::NUMERIC / 
+        COUNT(mo.observation_id) * 100, 2
+    ) as idle_percentage
+FROM simulation_run sr
+JOIN machine_observation mo ON sr.run_id = mo.run_id
+JOIN machine m ON mo.machine_id = m.machine_id
+GROUP BY sr.run_name, m.machine_id;
+
+-- ============================================================================
+-- SAMPLE DATA INSERTION
+-- ============================================================================
+
+-- Insert machines (based on dataset machines: a1, a2, b1, b2, c1, c2, etc.)
+INSERT INTO machine (machine_id, machine_name, machine_type) VALUES
+('a1', 'Machine A1', 'Type A'),
+('a2', 'Machine A2', 'Type A'),
+('b1', 'Machine B1', 'Type B'),
+('b2', 'Machine B2', 'Type B'),
+('c1', 'Machine C1', 'Type C'),
+('c2', 'Machine C2', 'Type C'),
+('d1', 'Machine D1', 'Type D'),
+('d2', 'Machine D2', 'Type D'),
+('e1', 'Machine E1', 'Type E'),
+('e2', 'Machine E2', 'Type E'),
+('f1', 'Machine F1', 'Type F'),
+('g1', 'Machine G1', 'Type G')
+ON CONFLICT (machine_id) DO NOTHING;
+
+-- Insert transducers (based on dataset transducers: tri1, tri2, trl1, trl2, trd1, trd2, tr)
+INSERT INTO transducer (transducer_name, transducer_type, description) VALUES
+('tri1', 'intermediate', 'Intermediate Resource 1'),
+('tri2', 'intermediate', 'Intermediate Resource 2'),
+('trl1', 'load', 'Load Point 1'),
+('trl2', 'load', 'Load Point 2'),
+('trd1', 'disposition', 'Disposition Point 1'),
+('trd2', 'disposition', 'Disposition Point 2'),
+('tr', 'resource', 'Main Resource')
+ON CONFLICT (transducer_name) DO NOTHING;
+
+-- ============================================================================
+-- DATA LOADING INSTRUCTIONS
+-- ============================================================================
+/*
+To load data from CSV files:
+
+1. For each simulation run folder (e.g., 3-3-0-256):
+
+2. Insert simulation run:
+   INSERT INTO simulation_run (run_name) VALUES ('3-3-0-256');
+   SELECT run_id FROM simulation_run WHERE run_name = '3-3-0-256';
+
+3. For each machine CSV file (a1.csv, b1.csv, etc.):
+   \COPY machine_observation (run_id, machine_id, simulation_time, d_in, l_6_out, ...) 
+   FROM '/path/to/3-3-0-256/a1.csv' WITH (FORMAT csv, HEADER true);
+
+4. For each transducer CSV file (tri1.csv, tri2.csv, etc.):
+   \COPY transducer_reading (run_id, transducer_id, simulation_time, solved_d, solved_c, ...) 
+   FROM '/path/to/3-3-0-256/tri1.csv' WITH (FORMAT csv, HEADER true);
+
+Note: The run_id should be inserted in the CSV before COPY, or use Python script to add it.
+*/
+
+-- ============================================================================
+-- OPTIMIZATION
+-- ============================================================================
+
+-- Enable query optimization
+ANALYZE simulation_run;
+ANALYZE machine;
+ANALYZE machine_observation;
+ANALYZE transducer;
+ANALYZE transducer_reading;
+
+-- ============================================================================
+-- CONSTRAINTS SUMMARY
+-- ============================================================================
+/*
+Primary Keys:
+  - simulation_run.run_id
+  - machine.machine_id
+  - machine_observation.observation_id
+  - transducer.transducer_id
+  - transducer_reading.reading_id
+
+Foreign Keys:
+  - machine_observation (run_id, machine_id)
+  - transducer_reading (run_id, transducer_id)
+
+Indexes:
+  - Time-series queries (simulation_time)
+  - Machine/Transducer lookups
+  - Run-based queries
+*/
