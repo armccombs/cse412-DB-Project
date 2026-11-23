@@ -56,7 +56,7 @@ def insert_simulation_run(conn, run_name):
             (run_name,)
         )
         run_id = cursor.fetchone()[0]
-        print(f"⚠ Simulation run already exists: {run_name} (run_id: {run_id})")
+        print(f"Simulation run already exists: {run_name} (run_id: {run_id})")
         return run_id
     finally:
         cursor.close()
@@ -215,7 +215,7 @@ def load_transducer_data(conn, run_id, transducer_name, csv_file):
 def load_simulation_run(conn, run_path):
     """Load all data for a single simulation run"""
     run_name = os.path.basename(run_path)
-    print(f"\n📂 Loading simulation run: {run_name}")
+    print(f"\nLoading simulation run: {run_name}")
     
     run_id = insert_simulation_run(conn, run_name)
     
@@ -264,7 +264,7 @@ def main():
                 run_path = os.path.join(dataset_path, run_folder)
                 load_simulation_run(conn, run_path)
         
-        print(f"\n✅ Data loading complete!")
+        print(f"\nData loading complete!")
         
     finally:
         conn.close()
