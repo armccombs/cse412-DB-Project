@@ -68,6 +68,177 @@ def delete_machine():
 
 # Functions for Person 2 & 3 can be implemented here
 
+# ---------------------------------------------------------------------------
+# Person 3: Proposal questions 3-5
+# Notes:
+#   - Each simulation run is one "experiment" (run_name like 12-18-6-1541).
+#   - A wafer lot counts as finished "chip output" when it completes step 12,
+#     the last step of every route.
+#   - Simulation time is in minutes, so day = floor(time / 1440) + 1.
+# ---------------------------------------------------------------------------
+
+def print_rows(cur):
+    # prints the result of the last query as a simple lined-up table
+    rows = cur.fetchall()
+    headers = [col[0] for col in cur.description]
+    if not rows:
+        print("(no results)")
+        return
+    text_rows = [["" if v is None else str(v) for v in row] for row in rows]
+    widths = [len(h) for h in headers]
+    for row in text_rows:
+        for i, v in enumerate(row):
+            widths[i] = max(widths[i], len(v))
+    print("  ".join(h.ljust(widths[i]) for i, h in enumerate(headers)))
+    print("  ".join("-" * w for w in widths))
+    for row in text_rows:
+        print("  ".join(v.ljust(widths[i]) for i, v in enumerate(row)))
+    print(f"({len(rows)} rows)")
+
+
+def list_runs():
+    with conn.cursor() as cur:
+        cur.execute("SELECT run_name FROM simulation_run ORDER BY run_id;")
+        return [r[0] for r in cur.fetchall()]
+
+
+def ask_run(prompt, allow_blank=True, show_list=True):
+    # asks for a run name; blank means all runs (if allowed)
+    runs = list_runs()
+    if show_list:
+        print("Experiments (runs):", ", ".join(runs))
+    while True:
+        name = input(prompt).strip()
+        if name == "" and allow_blank:
+            return None
+        if name in runs:
+            return name
+        print("Unknown run name, try again.")
+
+
+def ask_int(prompt, default):
+    text = input(prompt).strip()
+    if text == "":
+        return default
+    try:
+        return int(text)
+    except ValueError:
+        print(f"Not a number, using {default}.")
+        return default
+
+
+# Q3: How many wafer lots did each machine process?
+def lots_per_machine():
+    run = ask_run("Run name (blank for all runs): ")
+    min_lots = ask_int("Only show machines with at least how many lots? (blank = 0): ", 0)
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT m.machine_id,
+                       m.machine_name,
+                       COUNT(DISTINCT pe.lot_id) AS lots_processed,
+                       COUNT(pe.event_id)        AS process_steps
+                FROM machine m
+                LEFT JOIN (process_event pe
+                           JOIN simulation_run r ON r.run_id = pe.run_id)
+                       ON pe.machine_id = m.machine_id
+                      AND (%(run)s IS NULL OR r.run_name = %(run)s)
+                GROUP BY m.machine_id, m.machine_name
+                HAVING COUNT(DISTINCT pe.lot_id) >= %(min)s
+                ORDER BY lots_processed DESC, m.machine_id;
+                """,
+                {"run": run, "min": min_lots},
+            )
+            print(f"\nWafer lots processed per machine ({run or 'all runs'}):")
+            print_rows(cur)
+    except Exception as e:
+        conn.rollback()
+        print("Could not run report:", e)
+
+
+# Q4: What was the total chip output by day?
+def output_by_day():
+    run = ask_run("Run name (blank for all runs): ")
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT FLOOR(pe.proc_end_time / 1440)::INT + 1 AS day,
+                       COUNT(*) AS lots_completed,
+                       SUM(CASE WHEN p.product_name = 'Pa' THEN 1 ELSE 0 END) AS pa,
+                       SUM(CASE WHEN p.product_name = 'Pb' THEN 1 ELSE 0 END) AS pb,
+                       SUM(CASE WHEN p.product_name = 'TW' THEN 1 ELSE 0 END) AS tw
+                FROM process_event pe
+                JOIN wafer_lot w      ON w.lot_id = pe.lot_id
+                JOIN product p        ON p.product_id = w.product_id
+                JOIN simulation_run r ON r.run_id = pe.run_id
+                WHERE pe.step_id = 12
+                  AND (%(run)s IS NULL OR r.run_name = %(run)s)
+                GROUP BY day
+                ORDER BY day;
+                """,
+                {"run": run},
+            )
+            print(f"\nCompleted wafer lots by simulation day ({run or 'all runs'}):")
+            print_rows(cur)
+    except Exception as e:
+        conn.rollback()
+        print("Could not run report:", e)
+
+
+# Q5: What was the difference in output between experiments?
+def compare_experiments():
+    run_a = ask_run("First run name: ", allow_blank=False)
+    run_b = ask_run("Second run name: ", allow_blank=False, show_list=False)
+    try:
+        with conn.cursor() as cur:
+            # completed lots per product, side by side
+            cur.execute(
+                """
+                SELECT p.product_name AS product,
+                       COUNT(d.lot_id) FILTER (WHERE d.run_name = %(a)s) AS run_a,
+                       COUNT(d.lot_id) FILTER (WHERE d.run_name = %(b)s) AS run_b,
+                       COUNT(d.lot_id) FILTER (WHERE d.run_name = %(b)s)
+                         - COUNT(d.lot_id) FILTER (WHERE d.run_name = %(a)s) AS difference
+                FROM product p
+                LEFT JOIN (
+                    SELECT r.run_name, w.lot_id, w.product_id
+                    FROM process_event pe
+                    JOIN wafer_lot w      ON w.lot_id = pe.lot_id
+                    JOIN simulation_run r ON r.run_id = pe.run_id
+                    WHERE pe.step_id = 12 AND r.run_name IN (%(a)s, %(b)s)
+                ) d ON d.product_id = p.product_id
+                GROUP BY p.product_id, p.product_name
+                ORDER BY p.product_id;
+                """,
+                {"a": run_a, "b": run_b},
+            )
+            print(f"\nCompleted lots by product (run_a = {run_a}, run_b = {run_b}, difference = b - a):")
+            print_rows(cur)
+
+            # overall totals, finish time and throughput per run
+            cur.execute(
+                """
+                SELECT r.run_name,
+                       COUNT(*) AS lots_completed,
+                       ROUND(MAX(pe.proc_end_time)::NUMERIC / 1440, 2) AS days_to_finish,
+                       ROUND(COUNT(*) / (MAX(pe.proc_end_time)::NUMERIC / 1440), 2) AS lots_per_day
+                FROM process_event pe
+                JOIN simulation_run r ON r.run_id = pe.run_id
+                WHERE pe.step_id = 12 AND r.run_name IN (%(a)s, %(b)s)
+                GROUP BY r.run_name
+                ORDER BY lots_per_day DESC;
+                """,
+                {"a": run_a, "b": run_b},
+            )
+            print("\nOverall output:")
+            print_rows(cur)
+    except Exception as e:
+        conn.rollback()
+        print("Could not run report:", e)
+
+
 
 # Menu setup, implement here
 # To add menu option: write a function above, then add a line here w/ number option, label, and function name
@@ -75,6 +246,10 @@ MENU = {
     "1": ("Add machine", add_machine),
     "2": ("Update machine", update_machine),
     "3": ("Delete machine", delete_machine),
+    # 4-7 reserved for Person 2's reports
+    "8": ("Q3: Wafer lots processed per machine", lots_per_machine),
+    "9": ("Q4: Total chip output by day", output_by_day),
+    "10": ("Q5: Compare output between experiments", compare_experiments),
 }
 
 
