@@ -44,11 +44,11 @@ if not api_key:
 llm = OpenAI(
     api_key=api_key,
     base_url="https://generativelanguage.googleapis.com/v1beta/openai/",
-    max_retries=5,  # retry automatically when Google is busy (503 errors)
+    max_retries=1,  # retry automatically when Google is busy (503 errors), low to account for free token usage limits
 )
 
 # if you get "model not found", copy the current Flash model name from AI Studio
-MODEL = "gemini-3.8-flash"
+MODEL = "gemini-3.5-flash-lite"
 
 # what the LLM knows about the database, only the tables our features use
 # if a generated query is wrong, add a hint to the Notes section to resolve
